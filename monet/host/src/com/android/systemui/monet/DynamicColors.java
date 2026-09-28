@@ -21,6 +21,7 @@ import static com.android.systemui.monet.TonalPalette.SHADE_KEYS;
 import com.google.ux.material.libmonet.dynamiccolor.DynamicColor;
 import com.google.ux.material.libmonet.dynamiccolor.DynamicScheme;
 import com.google.ux.material.libmonet.dynamiccolor.MaterialDynamicColors;
+import com.google.ux.material.libmonet.hct.Hct;
 import com.google.ux.material.libmonet.palettes.TonalPalette;
 
 import java.util.AbstractMap;
@@ -35,6 +36,27 @@ import java.util.stream.Collectors;
 public class DynamicColors {
 
     private DynamicColors() {}
+
+    interface TallyHook {
+        List<Supplier<DynamicColor>> withTallyRoles(List<Supplier<DynamicColor>> colors);
+
+        Hct stop(DynamicScheme scheme, String paletteName, double tone);
+    }
+
+    private static final TallyHook TALLY_HOOK = loadTallyHook();
+
+    private static TallyHook loadTallyHook() {
+        try {
+            return (TallyHook)
+                    Class.forName("com.android.systemui.monet.TallyMonetBridge")
+                            .getDeclaredConstructor()
+                            .newInstance();
+        } catch (ClassNotFoundException e) {
+            return null;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Failed to initialize TallyMonetBridge", e);
+        }
+    }
 
     private static final Map<String, DynamicColor> ALL_NEUTRAL_PALETTE_CACHE;
     private static final Map<String, DynamicColor> ALL_ACCENT_PALETTE_CACHE;
@@ -57,7 +79,11 @@ public class DynamicColors {
         ALL_ERROR_PALETTE_CACHE = generatePaletteColors(Map.of("error", (s) -> s.errorPalette));
 
         MaterialDynamicColors mdc = new MaterialDynamicColors();
-        ALL_DYNAMIC_COLORS_MAPPED_CACHE = generateSysUINames(mdc.allDynamicColors());
+        List<Supplier<DynamicColor>> dynamicColors = mdc.allDynamicColors();
+        if (TALLY_HOOK != null) {
+            dynamicColors = TALLY_HOOK.withTallyRoles(dynamicColors);
+        }
+        ALL_DYNAMIC_COLORS_MAPPED_CACHE = generateSysUINames(dynamicColors);
 
         CUSTOM_COLORS_MAPPED_CACHE = generateSysUINames(CustomDynamicColors.ALL_COLORS);
     }
@@ -136,15 +162,41 @@ public class DynamicColors {
                                     .map(
                                             shade -> {
                                                 String tokenName = paletteName + "_" + shade;
+                                                double tone = (double) ((1000.0f - shade) / 10f);
 
+                                                // The Tally palette style gives each stop the
+                                                // prototype's colour.
                                                 DynamicColor token =
                                                         new DynamicColor(
                                                                 /* name= */ tokenName,
-                                                                /* palette= */ paletteExtractor,
-                                                                /* tone= */ (s) ->
-                                                                        (double)
-                                                                                ((1000.0f - shade)
-                                                                                        / 10f),
+                                                                /* palette= */ (s) -> {
+                                                                    Hct stop =
+                                                                            TALLY_HOOK != null
+                                                                                    ? TALLY_HOOK
+                                                                                            .stop(
+                                                                                                    s,
+                                                                                                    paletteName,
+                                                                                                    tone)
+                                                                                    : null;
+                                                                    return stop != null
+                                                                            ? TonalPalette.fromHct(
+                                                                                    stop)
+                                                                            : paletteExtractor
+                                                                                    .apply(s);
+                                                                },
+                                                                /* tone= */ (s) -> {
+                                                                    Hct stop =
+                                                                            TALLY_HOOK != null
+                                                                                    ? TALLY_HOOK
+                                                                                            .stop(
+                                                                                                    s,
+                                                                                                    paletteName,
+                                                                                                    tone)
+                                                                                    : null;
+                                                                    return stop != null
+                                                                            ? stop.getTone()
+                                                                            : tone;
+                                                                },
                                                                 /* isBackground= */ true,
                                                                 /* background= */ null,
                                                                 /* secondBackground= */ null,
